@@ -335,10 +335,13 @@ def test_merge_composed_file_is_not_update_with_unchanged_payload(
     before = json.loads((t / MCP_REL).read_text())
     assert "repo-own" in before["mcpServers"], "precondition: install preserved the repo's server"
 
-    groups = _run(capsys, payload, t, profile=profile)
+    rc, out, _ = _run(capsys, payload, t, profile=profile)
 
-    assert MCP_REL not in groups.get(UPDATE, []), (
-        "unchanged payload must not report a merge-composed file as changed upstream"
+    assert rc == 0
+    update_block = out.split(f"{UPDATE} (")[1] if f"{UPDATE} (" in out else ""
+    assert MCP_REL not in update_block, (
+        "unchanged payload must not report a merge-composed file as changed upstream\n"
+        f"--- upgrade output ---\n{out}"
     )
 
 
@@ -350,4 +353,41 @@ def test_apply_does_not_destroy_repo_owned_merge_content(tmp_path, payload, prof
     after = json.loads((t / MCP_REL).read_text())
     assert "repo-own" in after.get("mcpServers", {}), (
         "--apply destroyed the repo's own MCP server on an unchanged payload"
+    )
+
+
+def test_remerge_reaches_a_stable_fixpoint(tmp_path, payload, profile, capsys):
+    """After --apply, an unchanged payload must report IDENTICAL rather than UPDATE forever.
+
+    Without this the fix would be merely non-destructive: every upgrade would keep
+    re-reporting the same file as changed upstream, and the report would train its
+    readers to ignore it.
+    """
+    t = _install_over_existing_mcp(tmp_path, payload, profile)
+    _run(capsys, payload, t, profile=profile, apply=True)
+    first = (t / MCP_REL).read_text()
+
+    rc, out, _ = _run(capsys, payload, t, profile=profile)
+
+    assert rc == 0
+    update_block = out.split(f"{UPDATE} (")[1] if f"{UPDATE} (" in out else ""
+    assert MCP_REL not in update_block, f"second run still reports UPDATE\n{out}"
+    assert (t / MCP_REL).read_text() == first, "a dry run must not change the file"
+
+
+def test_repo_adaptation_of_a_merged_file_is_not_silently_reverted(
+    tmp_path, payload, profile, capsys
+):
+    """cur != old means the repo edited the merged file after install. Re-merging would let
+    fragment values overwrite that edit, so those keep the conflict-sibling path instead."""
+    t = _install_over_existing_mcp(tmp_path, payload, profile)
+    doc = json.loads((t / MCP_REL).read_text())
+    doc["mcpServers"]["repo-own"] = {"command": "adapted-by-the-repo"}
+    _write(t / MCP_REL, json.dumps(doc, indent=2))
+
+    _run(capsys, payload, t, profile=profile, apply=True)
+
+    after = json.loads((t / MCP_REL).read_text())
+    assert after["mcpServers"]["repo-own"]["command"] == "adapted-by-the-repo", (
+        "--apply reverted a repo adaptation of a merge-composed file"
     )

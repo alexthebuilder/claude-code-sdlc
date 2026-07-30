@@ -397,7 +397,8 @@ def _deep_merge(base, overlay):
 
 
 def _merge_json(fragment: Path, dest: Path, log: list[str],
-                touched: set[Path] | None = None) -> None:
+                touched: set[Path] | None = None,
+                merged_fragments: dict[Path, list[Path]] | None = None) -> None:
     if not dest.exists():
         raise InstallError(f"cannot merge {fragment.name}: {dest} does not exist (core not copied?)")
     base = json.loads(dest.read_text(encoding="utf-8"))
@@ -406,13 +407,20 @@ def _merge_json(fragment: Path, dest: Path, log: list[str],
     dest.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
     if touched is not None:  # a merged dest is touched even when the core copy SKIPped it
         touched.add(dest)
+    if merged_fragments is not None:
+        # Record the fragments folded into this dest, in compose order. A merged dest's
+        # content is a function of the TARGET's prior content, not of the payload alone,
+        # so its manifest hash is not reproducible by composing into an empty tree.
+        # upgrade_harness re-applies these fragments instead of overwriting the file.
+        merged_fragments.setdefault(dest, []).append(fragment)
     log.append(f"MERGE   {dest}  (+{fragment.name})")
 
 
 def _overlay_pack(pack_dir: Path, manifest: dict, target: Path, force: bool,
                   written: set[Path], log: list[str], missing: list[str],
                   touched: set[Path] | None = None,
-                  tokens: dict[str, str] | None = None) -> list[Path]:
+                  tokens: dict[str, str] | None = None,
+                  merged_fragments: dict[Path, list[Path]] | None = None) -> list[Path]:
     """Overlay one pack's files. `tokens` fills the <<CI_*>> seam during the copy (CI/CD packs
     only). Returns the dests actually written, for the caller's post-write token audit."""
     copied: list[Path] = []
@@ -424,7 +432,7 @@ def _overlay_pack(pack_dir: Path, manifest: dict, target: Path, force: bool,
             missing.append(f"{entry['src']} (not in pack {pack_dir.name})")
             continue
         if entry.get("merge"):
-            _merge_json(src, dest, log, touched)
+            _merge_json(src, dest, log, touched, merged_fragments)
         elif _copy(src, dest, force, written, log, tokens):
             copied.append(dest)
     return copied
@@ -492,7 +500,8 @@ def install(payload: Path, target: Path, force: bool, profile_path: Path | None 
 
 
 def _install(payload: Path, target: Path, force: bool, profile_path: Path | None,
-             log: list[str], *, quiet: bool = False) -> int:
+             log: list[str], *, quiet: bool = False,
+             merged_fragments: dict[Path, list[Path]] | None = None) -> int:
     if not payload.is_dir():
         raise InstallError(f"payload not found: {payload}")
 
@@ -516,7 +525,8 @@ def _install(payload: Path, target: Path, force: bool, profile_path: Path | None
     _raise_if_missing(missing)  # after the FULL core scan, so every core miss is reported
 
     packs = _compose_packs(stack_pack, cicd_pack, frontend_packs, tools_packs,
-                           target, force, written, touched, log, missing, warnings, profile)
+                           target, force, written, touched, log, missing, warnings, profile,
+                           merged_fragments=merged_fragments)
     _ensure_gitignore(target, log)
 
     touched |= written  # copies; merge/splice dests were collected as they happened
@@ -530,7 +540,8 @@ def _install(payload: Path, target: Path, force: bool, profile_path: Path | None
 def _compose_packs(stack_pack, cicd_pack, frontend_packs, tools_packs, target: Path,
                    force: bool, written: set[Path], touched: set[Path],
                    log: list[str], missing: list[str], warnings: list[str],
-                   profile: dict | None) -> list[str]:
+                   profile: dict | None,
+                   merged_fragments: dict[Path, list[Path]] | None = None) -> list[str]:
     """Overlay every resolved pack (stack -> CI/CD -> frontend -> tools; last wins) and return
     the composed pack ids as '<axis-dir>/<id>' for the manifest."""
     if not (stack_pack or cicd_pack or frontend_packs or tools_packs):
@@ -541,19 +552,19 @@ def _compose_packs(stack_pack, cicd_pack, frontend_packs, tools_packs, target: P
     parts += [f"tools pack '{d.name}'" for d, _ in tools_packs]
     log.append(f"\n-- composing {' + '.join(parts)} --")
     if stack_pack:
-        _overlay_pack(stack_pack[0], stack_pack[1], target, force, written, log, missing, touched)
+        _overlay_pack(stack_pack[0], stack_pack[1], target, force, written, log, missing, touched, merged_fragments=merged_fragments)
         _splice_claude_stack_section(stack_pack[0], stack_pack[1], target, force, log, touched)
     if cicd_pack:
         # The seam: fill the CI/CD pack's <<CI_*>> tokens from the stack's ci-profile as the files
         # are copied. No stack pack => no table => the tokens are left for Phase 3 (audited below).
         tokens = _ci_token_table(stack_pack, cicd_pack, profile) if stack_pack else None
         emitted = _overlay_pack(cicd_pack[0], cicd_pack[1], target, force, written, log, missing,
-                                touched, tokens)
+                                touched, tokens, merged_fragments=merged_fragments)
         _audit_ci_tokens(emitted, target, tokens, warnings)
     for fe_dir, fe_manifest in frontend_packs:
-        _overlay_pack(fe_dir, fe_manifest, target, force, written, log, missing, touched)
+        _overlay_pack(fe_dir, fe_manifest, target, force, written, log, missing, touched, merged_fragments=merged_fragments)
     for tool_dir, tool_manifest in tools_packs:
-        _overlay_pack(tool_dir, tool_manifest, target, force, written, log, missing, touched)
+        _overlay_pack(tool_dir, tool_manifest, target, force, written, log, missing, touched, merged_fragments=merged_fragments)
     _raise_if_missing(missing)  # after ALL packs are scanned, so every pack miss is reported
 
     packs = [f"stacks/{p[0].name}" for p in (stack_pack,) if p]
