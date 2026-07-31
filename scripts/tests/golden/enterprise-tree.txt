@@ -14,6 +14,7 @@
 .claude/hooks/save-review-receipt.sh
 .claude/hooks/stop-gate.ps1
 .claude/hooks/stop-gate.sh
+.claude/hooks/verify-dispatch.sh
 .claude/rules/clean-architecture.md
 .claude/rules/testing.md
 .claude/settings.json
