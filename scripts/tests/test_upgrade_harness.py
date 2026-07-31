@@ -391,3 +391,32 @@ def test_repo_adaptation_of_a_merged_file_is_not_silently_reverted(
     assert after["mcpServers"]["repo-own"]["command"] == "adapted-by-the-repo", (
         "--apply reverted a repo adaptation of a merge-composed file"
     )
+
+
+def test_merge_installed_settings_upgrades_without_conflict(tmp_path, payload, profile, capsys):
+    """A repo whose settings.json was MERGE-installed must upgrade cleanly.
+
+    The pristine compose runs into an empty tree where nothing pre-exists, so the dest
+    takes the copy path there. Unless the core is recorded as a fragment on that path
+    too, the dest classifies by whole-file hash and every merge-installed repo reads as
+    CONFLICT on its first upgrade.
+    """
+    t = tmp_path / "merge-installed"
+    t.mkdir()
+    _write(t / ".claude/settings.json", json.dumps({
+        "permissions": {"deny": ["Bash(rm -rf /)"]},
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "my-own-hook.sh"}]}]},
+    }, indent=2))
+    assert install(payload, t, force=False, profile_path=profile) == 0
+
+    rc, out, _ = _run(capsys, payload, t, profile=profile, apply=True)
+
+    assert rc == 0
+    assert not (t / ".claude/settings.json.harness-new").exists(), (
+        f"merge-installed settings.json produced a spurious conflict sibling\n{out}"
+    )
+    s = json.loads((t / ".claude/settings.json").read_text())
+    assert "Bash(rm -rf /)" in s["permissions"]["deny"]
+    stop = [h.get("command", "") for g in s["hooks"]["Stop"] for h in g["hooks"]]
+    assert any("my-own-hook.sh" in c for c in stop), "upgrade lost the repo's own hook"
+    assert any("stop-gate" in c for c in stop), "upgrade lost the harness gate"
