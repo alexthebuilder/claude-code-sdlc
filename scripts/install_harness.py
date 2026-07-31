@@ -104,6 +104,14 @@ EXTRA_FILES: list[tuple[str, str]] = [
 ]
 GITIGNORE_LINES = [".claude/.review-receipts/", ".claude/settings.local.json"]
 
+# Core dests that must MERGE into a pre-existing repo file rather than SKIP it.
+# These two carry the harness's own registrations (hooks) and servers (MCP). A repo
+# that already has them — i.e. every real repo — otherwise gets the hook SCRIPTS on
+# disk with nothing wired up, and none of the core MCP servers: a harness the user
+# believes is enforcing when it is not. Pack fragments already merge into these same
+# dests via _merge_json, so this makes the core behave like the packs.
+MERGE_ON_EXISTING = {".claude/settings.json", ".mcp.json"}
+
 # Profile -> pack resolution. The profile's own stack block is the single source of truth; these
 # tables are the ONE place profile vocabulary maps to pack ids. A language/platform with no entry
 # fails closed (there is no pack for it yet) — never a silent core-only install.
@@ -183,7 +191,8 @@ def _substitute_in_place(dest: Path, tokens: dict[str, str]) -> None:
 
 
 def _copy_core(payload: Path, target: Path, force: bool, written: set[Path], log: list[str],
-               missing: list[str]) -> None:
+               missing: list[str], touched: set[Path] | None = None,
+               merged_fragments: dict[Path, list[Path]] | None = None) -> None:
     """Copy the core maps. A mapped source absent from the payload is logged AND collected in
     `missing` — the scan keeps going so every miss is reported, then the caller fails closed."""
     for src_rel, dest_rel in FILE_MAP + EXTRA_FILES:
@@ -192,7 +201,19 @@ def _copy_core(payload: Path, target: Path, force: bool, written: set[Path], log
             log.append(f"MISS    {src_rel}  (not in payload)")
             missing.append(f"{src_rel} (not in payload)")
             continue
-        _copy(src, target / dest_rel, force, written, log)
+        dest = target / dest_rel
+        if dest_rel in MERGE_ON_EXISTING and dest.is_file() and not force \
+                and dest not in written:
+            # Pre-existing repo file: fold the core in rather than skipping it.
+            _merge_json(src, dest, log, touched, merged_fragments)
+            continue
+        if _copy(src, dest, force, written, log) and merged_fragments is not None \
+                and dest_rel in MERGE_ON_EXISTING:
+            # Copy path (fresh install, or --force). Record the core as this dest's
+            # first fragment anyway: the upgrade's pristine compose runs into an empty
+            # tree where nothing pre-exists, so without this the dest would classify by
+            # whole-file hash and a merge-installed repo would read as CONFLICT.
+            merged_fragments.setdefault(dest, []).append(src)
 
     # RAILS.md is remapped by EXTRA_FILES; don't also copy it via the workflows dir.
     remapped = {"workflows/RAILS.md"}
@@ -521,7 +542,7 @@ def _install(payload: Path, target: Path, force: bool, profile_path: Path | None
         tools_packs, tool_warnings = _resolve_tools(profile, payload)
         warnings = warnings + fe_warnings + tool_warnings
 
-    _copy_core(payload, target, force, written, log, missing)
+    _copy_core(payload, target, force, written, log, missing, touched, merged_fragments)
     _raise_if_missing(missing)  # after the FULL core scan, so every core miss is reported
 
     packs = _compose_packs(stack_pack, cicd_pack, frontend_packs, tools_packs,

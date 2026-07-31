@@ -64,8 +64,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "pwsh",
-            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/review-gate.ps1"],
+            "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PROJECT_DIR}/.claude/hooks/review-gate.ps1\" || bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/review-gate.sh\"",
             "timeout": 60
           }
         ]
@@ -76,8 +75,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "pwsh",
-            "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${CLAUDE_PROJECT_DIR}/.claude/hooks/stop-gate.ps1"],
+            "command": "pwsh -NoProfile -ExecutionPolicy Bypass -File \"${CLAUDE_PROJECT_DIR}/.claude/hooks/stop-gate.ps1\" || bash \"${CLAUDE_PROJECT_DIR}/.claude/hooks/stop-gate.sh\"",
             "timeout": 600
           }
         ]

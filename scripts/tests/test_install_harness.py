@@ -1130,3 +1130,55 @@ class TestResolvePacks:
         payload = make_payload(tmp_path, cicd_present=False)  # github mapped but absent from payload
         with pytest.raises(InstallError, match="not found"):
             _resolve_packs(valid_profile, payload)
+
+
+# --- Core config must MERGE into a pre-existing repo file, not SKIP it -----------------
+#
+# A repo that already has .claude/settings.json or .mcp.json -- i.e. every real repo --
+# otherwise gets the hook SCRIPTS on disk with nothing registered, and none of the core
+# MCP servers. The user believes the gates are enforcing; they are not.
+
+def _target_with_own_config(tmp_path, name="repo-with-config"):
+    t = tmp_path / name
+    t.mkdir()
+    _write(t / ".claude/settings.json", json.dumps({
+        "env": {"MY_VAR": "1"},
+        "permissions": {"allow": ["Bash(git status)"], "deny": ["Bash(rm -rf /)"]},
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "my-own-hook.sh"}]}]},
+    }, indent=2))
+    _write(t / ".mcp.json", json.dumps({"mcpServers": {"repo-own": {"command": "own"}}}))
+    return t
+
+
+def test_core_settings_merges_into_existing_and_registers_hooks(tmp_path, valid_profile):
+    payload = make_payload(tmp_path)
+    t = _target_with_own_config(tmp_path)
+    assert install(payload, t, force=False, profile_path=_profile_file(tmp_path, valid_profile)) == 0
+
+    s = json.loads((t / ".claude/settings.json").read_text())
+    assert s["env"]["MY_VAR"] == "1", "repo's own env was lost"
+    assert "Bash(rm -rf /)" in s["permissions"]["deny"], "repo's own deny rule was lost"
+
+    stop_cmds = [h.get("command", "") for g in s["hooks"]["Stop"] for h in g["hooks"]]
+    assert any("my-own-hook.sh" in c for c in stop_cmds), "repo's own Stop hook was lost"
+    assert any("stop-gate" in c for c in stop_cmds), "the harness Stop gate was never registered"
+
+
+def test_core_mcp_merges_into_existing(tmp_path, valid_profile):
+    payload = make_payload(tmp_path)
+    t = _target_with_own_config(tmp_path, "repo-mcp")
+    assert install(payload, t, force=False, profile_path=_profile_file(tmp_path, valid_profile)) == 0
+
+    servers = json.loads((t / ".mcp.json").read_text())["mcpServers"]
+    assert "repo-own" in servers, "repo's own MCP server was lost"
+    assert len(servers) > 1, "no core/pack MCP servers were merged in"
+
+
+def test_core_merge_is_idempotent(tmp_path, valid_profile):
+    payload = make_payload(tmp_path)
+    profile = _profile_file(tmp_path, valid_profile)
+    t = _target_with_own_config(tmp_path, "repo-twice")
+    install(payload, t, force=False, profile_path=profile)
+    once = (t / ".claude/settings.json").read_text()
+    install(payload, t, force=False, profile_path=profile)
+    assert (t / ".claude/settings.json").read_text() == once, "second install changed the file"
